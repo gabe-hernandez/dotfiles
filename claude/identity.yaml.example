@@ -1,0 +1,9 @@
+# Copy to ~/dotfiles/claude/identity.yaml (gitignored) and fill in.
+# Consumed by ~/dotfiles/bin/claude-* scripts (primarily claude-notion).
+
+name: Your Name
+email: you@example.com
+github: ~
+
+notion:
+  user_id: ~

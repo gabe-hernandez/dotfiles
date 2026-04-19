@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Sanity-check the current directory's identity and tooling.
+# Answers "am I about to act as the right account?" in one command.
+#
+# Usage: claude-doctor
+
+# Intentionally no `-e`: this is a diagnostic script; we want to report every
+# failure rather than abort on the first one.
+set -uo pipefail
+
+bold=$(tput bold 2>/dev/null || echo "")
+dim=$(tput dim 2>/dev/null || echo "")
+green=$(tput setaf 2 2>/dev/null || echo "")
+yellow=$(tput setaf 3 2>/dev/null || echo "")
+red=$(tput setaf 1 2>/dev/null || echo "")
+reset=$(tput sgr0 2>/dev/null || echo "")
+
+ok()      { echo "  ${green}✓${reset} $1"; }
+warn()    { echo "  ${yellow}!${reset} $1"; }
+bad()     { echo "  ${red}✗${reset} $1"; }
+section() { echo; echo "${bold}$1${reset}"; }
+
+# ── context ──
+section "context"
+echo "  cwd:    $PWD"
+if git rev-parse --is-inside-work-tree &>/dev/null; then
+  echo "  repo:   $(git rev-parse --show-toplevel)"
+  echo "  branch: $(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --short HEAD)"
+  echo "  origin: $(git remote get-url origin 2>/dev/null || echo '(none)')"
+fi
+
+# ── git identity ──
+section "git identity"
+gname=$(git config user.name  2>/dev/null || echo "")
+gmail=$(git config user.email 2>/dev/null || echo "")
+if [[ -n "$gname" && -n "$gmail" ]]; then
+  ok "user.name  = $gname"
+  ok "user.email = $gmail"
+else
+  bad "user.name / user.email not set"
+  warn "Under ~/Work/ or ~/personal/? Check that ~/dotfiles/git/.gitconfig-{work,personal} exist and are populated."
+fi
+
+# ── gh CLI ──
+section "gh CLI"
+if ! command -v gh &>/dev/null; then
+  bad "gh not installed (run: brew install gh)"
+else
+  if [[ -n "${GH_TOKEN:-}" ]]; then
+    user=$(gh api user -q .login 2>/dev/null || echo "")
+    if [[ -n "$user" ]]; then
+      ok "GH_TOKEN set → gh acts as: $user"
+    else
+      bad "GH_TOKEN set but API rejected it (expired or revoked?)"
+    fi
+  else
+    active=$(gh auth status 2>&1 | awk '/Active account: true/ {print prev} {prev=$0}' \
+              | sed -n 's/.*account \([^ ]*\).*/\1/p')
+    if [[ -n "$active" ]]; then
+      warn "GH_TOKEN unset → gh falls back to active account: $active"
+      warn "Expected $PWD to auto-switch? Check CLAUDE_WORK_PATH / CLAUDE_PERSONAL_PATHS in ~/dotfiles/shell/.aliases.local"
+    else
+      bad "gh not authenticated"
+    fi
+  fi
+fi
+
+# ── ssh host aliases ──
+section "ssh"
+# Map host alias → local private-key filename. Plain case rather than an
+# associative array — macOS ships bash 3.2, which has no `declare -A`.
+_keyfile_for() {
+  case "$1" in
+    work)     echo "id_ed25519" ;;
+    personal) echo "personal"   ;;
+  esac
+}
+for host in work personal; do
+  keyfile=$(_keyfile_for "$host")
+  # BatchMode avoids hangs on passphrase prompts; ConnectTimeout bounds the test
+  result=$(ssh -T -o BatchMode=yes -o ConnectTimeout=5 "git@github.com-$host" 2>&1 | head -1 || true)
+  if [[ "$result" == *"successfully authenticated"* ]]; then
+    who=$(echo "$result" | sed -E 's/^Hi ([^!]+)!.*/\1/')
+    ok "github.com-$host → $who"
+  elif [[ "$result" == *"Permission denied"* ]]; then
+    bad "github.com-$host → permission denied (upload ~/.ssh/${keyfile}.pub to the matching GitHub account)"
+  elif [[ -z "$result" ]]; then
+    warn "github.com-$host → no response (key missing? run: ssh-keygen -t ed25519 -f ~/.ssh/$keyfile)"
+  else
+    warn "github.com-$host → $result"
+  fi
+done
+
+# ── tools ──
+section "tools"
+for cmd in gh git jq yarn node; do
+  if command -v "$cmd" &>/dev/null; then
+    ok "$cmd ($(command -v "$cmd"))"
+  else
+    warn "$cmd not on PATH"
+  fi
+done
+
+# ── dotfiles machine-specific files ──
+section "dotfiles machine-specific files"
+MACHINE_FILES_CONF="$HOME/dotfiles/shell/machine-files.conf"
+if [[ -f "$MACHINE_FILES_CONF" ]]; then
+  while IFS= read -r f; do
+    [[ -z "$f" || "$f" == \#* ]] && continue
+    if [[ -e "$HOME/dotfiles/$f" ]]; then
+      ok "$f"
+    else
+      warn "$f missing — run install.sh to seed from .example"
+    fi
+  done < "$MACHINE_FILES_CONF"
+else
+  warn "machine-files.conf not found at $MACHINE_FILES_CONF"
+fi
+
+echo

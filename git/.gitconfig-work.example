@@ -1,0 +1,10 @@
+# Copy to ~/dotfiles/git/.gitconfig-work (gitignored) and fill in.
+# Activated for any repo under ~/Work/ via includeIf in .gitconfig.
+
+[user]
+    name = Your Name
+    email = you@company.com
+
+# Force SSH to use the work host alias (matches ~/dotfiles/ssh/config.shared)
+[url "git@github.com-work:"]
+    insteadOf = git@github.com:

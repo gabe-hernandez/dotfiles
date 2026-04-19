@@ -1,0 +1,13 @@
+.extra
+shell/.path
+shell/.aliases.local
+.DS_Store
+CLAUDE.md
+.claude/
+
+# Per-account git identity (filled in from .example on a new machine)
+git/.gitconfig-work
+git/.gitconfig-personal
+
+# Personal Claude identity (filled in from .example on a new machine)
+claude/identity.yaml

@@ -1,0 +1,10 @@
+# Copy to ~/dotfiles/git/.gitconfig-personal (gitignored) and fill in.
+# Activated for any repo under ~/personal/ via includeIf in .gitconfig.
+
+[user]
+    name = Your Name
+    email = you@personal.com
+
+# Force SSH to use the personal host alias (matches ~/dotfiles/ssh/config.shared)
+[url "git@github.com-personal:"]
+    insteadOf = git@github.com:

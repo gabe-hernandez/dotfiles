@@ -1,0 +1,17 @@
+Host github.com
+  AddKeysToAgent yes
+  IdentityFile ~/.ssh/id_ed25519
+
+# Work account — used for any repo cloned under ~/Work/
+Host github.com-work
+   HostName github.com
+   User git
+   IdentityFile ~/.ssh/id_ed25519
+   IdentitiesOnly yes
+
+# Personal account — used for any repo cloned under ~/personal/ or ~/dotfiles
+Host github.com-personal
+   HostName github.com
+   User git
+   IdentityFile ~/.ssh/personal
+   IdentitiesOnly yes

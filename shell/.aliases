@@ -1,0 +1,161 @@
+# Generic shell aliases and functions. Project/machine-specific stuff goes in
+# ~/dotfiles/shell/.aliases.local (gitignored).
+
+# Claude worktree completion: suggest .claude/worktrees/* after -w/--worktree
+_claude_complete() {
+  local -a worktrees
+  if [[ "${words[$((CURRENT-1))]}" == "-w" || "${words[$((CURRENT-1))]}" == "--worktree" ]]; then
+    if [[ -d .claude/worktrees ]]; then
+      worktrees=(.claude/worktrees/*(/:t))
+      _describe 'worktree' worktrees
+    fi
+  else
+    _default
+  fi
+}
+compdef _claude_complete claude
+
+# Quick cd into a worktree: wt <name>
+wt() {
+  if [[ -z "$1" ]]; then
+    ls -1 .claude/worktrees/ 2>/dev/null || echo "No worktrees found"
+    return
+  fi
+  cd ".claude/worktrees/$1" || return 1
+}
+_wt_complete() {
+  local -a worktrees
+  if [[ -d .claude/worktrees ]]; then
+    worktrees=(.claude/worktrees/*(/:t))
+    _describe 'worktree' worktrees
+  fi
+}
+compdef _wt_complete wt
+
+alias ls="ls -G"
+alias ll="ls -laG"
+alias tree="tree -aC -L 2"
+alias ..="cd .."
+alias ...="cd ../.."
+alias ....="cd ../../.."
+
+# GitHub CLI helpers for multi-account setups.
+#   ghs — flip the stored active account (global; affects all shells)
+#   ghw — print which account gh would act as in this shell right now
+alias ghs='gh auth switch'
+# The awk pattern prints the line before "Active account: true" — that's the
+# account header line in `gh auth status` output.
+alias ghw='gh auth status 2>&1 | awk "/Active account: true/ {print prev} {prev=\$0}"'
+
+# ── Lazy nvm ──────────────────────────────────────────────────────────────
+# Sourcing nvm.sh directly costs 200–500ms per shell. These stubs defer that
+# cost to the first invocation of nvm/node/npm/etc.
+_nvm_sh=""
+for _candidate in /opt/homebrew/opt/nvm/nvm.sh /usr/local/opt/nvm/nvm.sh "$HOME/.nvm/nvm.sh"; do
+  [[ -s "$_candidate" ]] && { _nvm_sh="$_candidate"; break }
+done
+unset _candidate
+
+if [[ -n "$_nvm_sh" ]]; then
+  export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+  _nvm_load() {
+    unset -f nvm node npm npx yarn pnpm 2>/dev/null
+    \. "$_nvm_sh"
+  }
+  # Define one stub per command: first call sources nvm + replays the call.
+  for _cmd in nvm node npm npx yarn pnpm; do
+    eval "${_cmd}() { _nvm_load; ${_cmd} \"\$@\"; }"
+  done
+  unset _cmd
+fi
+
+# ── Per-directory gh account auto-switch ──────────────────────────────────
+# Sets GH_TOKEN per shell (not global — each terminal is independent).
+# Configure in ~/dotfiles/shell/.aliases.local:
+#   export CLAUDE_WORK_PATH="$HOME/Work"
+#   export CLAUDE_PERSONAL_PATHS="$HOME/personal $HOME/dotfiles"
+# Requires GITHUB_TOKEN_WORK / GITHUB_TOKEN_PERSONAL in .extra.
+_gh_set_token() {
+  local token="${1:-}"
+  if [[ -n "$token" ]]; then
+    export GH_TOKEN="$token"
+  else
+    # Unset (not empty) so gh falls back to the stored active account
+    unset GH_TOKEN
+  fi
+}
+
+auto_gh_account() {
+  [[ -z "${CLAUDE_WORK_PATH:-}" && -z "${CLAUDE_PERSONAL_PATHS:-}" ]] && return
+
+  local p
+  for p in ${=CLAUDE_PERSONAL_PATHS}; do
+    if [[ "$PWD" == "$p" || "$PWD" == "$p"/* ]]; then
+      _gh_set_token "${GITHUB_TOKEN_PERSONAL:-}"
+      return
+    fi
+  done
+
+  if [[ -n "${CLAUDE_WORK_PATH:-}" ]] \
+     && { [[ "$PWD" == "$CLAUDE_WORK_PATH" ]] || [[ "$PWD" == "$CLAUDE_WORK_PATH"/* ]]; }; then
+    _gh_set_token "${GITHUB_TOKEN_WORK:-}"
+    return
+  fi
+
+  unset GH_TOKEN
+}
+autoload -U add-zsh-hook
+add-zsh-hook chpwd auto_gh_account
+# Initial call happens at end of .zshrc after .extra and .aliases.local are loaded.
+
+# ── claude() wrapper ──────────────────────────────────────────────────────
+# Sibling-repo auto-pair — set in .aliases.local:
+#   export CLAUDE_SIBLING_PAIRS="foo-frontend:foo-backend,widget-web:widget-api"
+# Running `claude` from one member of a pair adds the other via --add-dir.
+#
+# Worktree — `claude -w <name>` enters or creates .claude/worktrees/<name>
+# and auto-names the session. Runs $REPO/scripts/setup-worktree.sh in the
+# background if present.
+claude() {
+  local -a args remaining
+  local cwd="${PWD:t}"
+  local worktree_name=""
+
+  if [[ "$1" == "--solo" ]]; then
+    shift
+  elif [[ -n "${CLAUDE_SIBLING_PAIRS:-}" ]]; then
+    local pair a b
+    for pair in ${(s:,:)CLAUDE_SIBLING_PAIRS}; do
+      a="${pair%%:*}"
+      b="${pair#*:}"
+      if [[ "$cwd" == "$a" && -d "../$b" ]]; then
+        args+=(--add-dir "../$b")
+      elif [[ "$cwd" == "$b" && -d "../$a" ]]; then
+        args+=(--add-dir "../$a")
+      fi
+    done
+  fi
+
+  # Single-pass arg scan: extract -w and collect the rest
+  while (( $# )); do
+    case "$1" in
+      -w|--worktree) worktree_name="$2"; shift 2 ;;
+      *)             remaining+=("$1"); shift ;;
+    esac
+  done
+
+  if [[ -n "$worktree_name" && -d ".claude/worktrees/$worktree_name" ]]; then
+    echo "Worktree '$worktree_name' exists — entering it with --continue"
+    (cd ".claude/worktrees/$worktree_name" && command claude "${args[@]}" "${remaining[@]}" --continue -n "$worktree_name")
+  elif [[ -n "$worktree_name" ]]; then
+    mkdir -p .claude/worktrees
+    git worktree add ".claude/worktrees/$worktree_name" -b "$worktree_name" || return 1
+    echo "Created worktree '$worktree_name' on branch '$worktree_name'"
+    if [[ -x "$PWD/scripts/setup-worktree.sh" ]]; then
+      (cd ".claude/worktrees/$worktree_name" && bash "$PWD/scripts/setup-worktree.sh") &>/dev/null & disown
+    fi
+    (cd ".claude/worktrees/$worktree_name" && command claude "${args[@]}" "${remaining[@]}" -n "$worktree_name")
+  else
+    command claude "${args[@]}" "${remaining[@]}"
+  fi
+}

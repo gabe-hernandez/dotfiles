@@ -1,0 +1,13 @@
+# Copy to ~/dotfiles/.extra and fill in. Sourced by .zshrc on every shell start.
+# NOT committed.
+#
+# Git identity (user.name / email) lives in ~/dotfiles/git/.gitconfig-{work,personal}
+# via includeIf — NOT here. Do not run `git config --global user.email` from this file
+# (it would rewrite the tracked .gitconfig and leak identity to the public repo).
+
+# Per-account GitHub tokens
+# export GITHUB_TOKEN_WORK=github_pat_...
+# export GITHUB_TOKEN_PERSONAL=github_pat_...
+
+# Legacy alias — some tools still look for this exact name.
+# export GITHUB_PERSONAL_ACCESS_TOKEN="$GITHUB_TOKEN_WORK"

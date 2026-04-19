@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Fast-forward the default branch to origin, reinstalling deps only if any
+# lockfile changed.
+#
+# Usage: claude-sync-main
+# - Detects the default branch (main/master/trunk/…) from origin/HEAD.
+# - Aborts on a dirty working tree.
+# - Only reinstalls when yarn.lock/package-lock.json/pnpm-lock.yaml content shifts.
+
+set -euo pipefail
+
+if [[ -n "$(git status --porcelain)" ]]; then
+  echo "working tree not clean — commit or stash first" >&2
+  exit 1
+fi
+
+default_branch=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')
+if [[ -z "$default_branch" ]]; then
+  # origin/HEAD may not be set — fall back to main, then master
+  if git show-ref --verify --quiet refs/remotes/origin/main; then
+    default_branch=main
+  elif git show-ref --verify --quiet refs/remotes/origin/master; then
+    default_branch=master
+  else
+    echo "could not determine default branch — set with: git remote set-head origin -a" >&2
+    exit 1
+  fi
+fi
+
+# Hash every tracked lockfile (portable — no shasum/sha1sum dependency)
+hash_lockfiles() {
+  git ls-files '*yarn.lock' '*package-lock.json' '*pnpm-lock.yaml' \
+    | while read -r f; do
+        [[ -f "$f" ]] && printf '%s %s\n' "$(git hash-object "$f")" "$f"
+      done
+}
+
+before=$(hash_lockfiles)
+
+git fetch origin "$default_branch"
+git checkout "$default_branch"
+git pull --ff-only origin "$default_branch"
+
+after=$(hash_lockfiles)
+
+if [[ "$before" != "$after" ]]; then
+  echo "lockfile changed — running install"
+  if   [[ -f yarn.lock ]];          then yarn install
+  elif [[ -f pnpm-lock.yaml ]];     then pnpm install
+  elif [[ -f package-lock.json ]];  then npm install
+  fi
+else
+  echo "lockfiles unchanged — skipping install"
+fi

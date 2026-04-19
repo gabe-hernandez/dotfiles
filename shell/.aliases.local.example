@@ -1,0 +1,15 @@
+# Copy to ~/dotfiles/shell/.aliases.local (gitignored).
+# Add machine- or job-specific shell config here.
+
+# Directory shortcuts
+# alias fe="cd ~/Work/your-frontend-repo"
+# alias be="cd ~/Work/your-backend-repo"
+
+# Sibling-repo auto-pair for claude() — running claude from one adds the other via --add-dir.
+# Format: "dirA:dirB,dirC:dirD"
+# export CLAUDE_SIBLING_PAIRS="frontend:backend"
+
+# Directory → gh account mapping for auto_gh_account hook.
+# Requires GITHUB_TOKEN_WORK / GITHUB_TOKEN_PERSONAL in .extra.
+# export CLAUDE_WORK_PATH="$HOME/Work"
+# export CLAUDE_PERSONAL_PATHS="$HOME/personal $HOME/dotfiles"

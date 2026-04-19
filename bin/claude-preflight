@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Delegate to the project's preflight script.
+#
+# Each project defines what "ready to ship" means in .claude/local/preflight.sh.
+# This wrapper just gives it a consistent name across repos.
+#
+# Usage: claude-preflight [args-forwarded-to-project-script]
+
+set -euo pipefail
+
+repo_root=$(git rev-parse --show-toplevel 2>/dev/null || true)
+
+if [[ -z "$repo_root" ]]; then
+  echo "claude-preflight: not inside a git repo" >&2
+  exit 2
+fi
+
+script="$repo_root/.claude/local/preflight.sh"
+
+if [[ ! -x "$script" ]]; then
+  cat >&2 <<EOF
+claude-preflight: no preflight script found at $script
+
+Create one — typical shape:
+
+  #!/usr/bin/env bash
+  set -euo pipefail
+  base="\${1:-main}"
+  changed=\$(git diff --name-only "origin/\$base...HEAD")
+  # ... run type-check/lint/test for changed packages
+EOF
+  exit 1
+fi
+
+exec "$script" "$@"

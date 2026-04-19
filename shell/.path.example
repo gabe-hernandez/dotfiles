@@ -1,0 +1,15 @@
+# Copy this to ~/dotfiles/shell/.path (gitignored).
+# Sourced by .zshrc on every interactive shell. Keep it LIGHT —
+#
+# NOT here (handled elsewhere for performance):
+#   - Homebrew shellenv → moved to ~/dotfiles/shell/.zprofile (runs once per login shell)
+#   - nvm sourcing       → lazy-loaded in ~/dotfiles/shell/.aliases (first node/npm call)
+#
+# Only add things that legitimately need to be in every interactive shell:
+#   - PATH entries not covered by brew
+#   - Machine-specific aliases for locally-installed tools
+#   - Shell-option overrides
+
+# Example: user-site Python scripts
+# export PATH="$HOME/Library/Python/3.9/bin:$PATH"
+# alias python=python3

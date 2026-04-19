@@ -1,0 +1,37 @@
+# user.name and user.email are NOT set here (would leak in the public dotfiles repo).
+# They come from per-directory includeIf configs, which are gitignored.
+#
+# Setup on a new machine:
+#   cp git/.gitconfig-work.example     git/.gitconfig-work      # fill in work identity
+#   cp git/.gitconfig-personal.example git/.gitconfig-personal  # fill in personal identity
+
+[includeIf "gitdir:~/Work/"]
+    path = ~/dotfiles/git/.gitconfig-work
+[includeIf "gitdir:~/personal/"]
+    path = ~/dotfiles/git/.gitconfig-personal
+[includeIf "gitdir:~/dotfiles/"]
+    path = ~/dotfiles/git/.gitconfig-personal
+
+[init]
+    defaultBranch = main
+[pull]
+    ff = only
+[push]
+    autoSetupRemote = true
+[rebase]
+    autoStash = true
+[merge]
+    conflictstyle = zdiff3
+[diff]
+    algorithm = histogram
+    colorMoved = default
+[fetch]
+    prune = true
+[rerere]
+    enabled = true
+# core.editor is not set here — git uses $VISUAL / $EDITOR, which
+# ~/dotfiles/shell/.exports sets to `code --wait` if VS Code is installed,
+# otherwise `vi`. This keeps a fresh machine working before VS Code is set up.
+
+[alias]
+	commit-files = "!f() { git diff-tree --no-commit-id --name-only -r \"$1\" | xargs -I {} git restore --source \"$1\" \"{}\"; }; f"
