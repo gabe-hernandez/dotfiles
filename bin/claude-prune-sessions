@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# claude-prune-sessions — list/delete orphaned Claude Code session dirs.
+#
+# An orphan is ~/.claude/projects/<enc>/ whose encoded path no longer
+# resolves to a directory on disk. The encoding replaces `/` and `.` with
+# `-`; reverse is ambiguous, so we try two heuristics and keep the session
+# if either yields an existing dir.
+#
+# Usage:
+#   claude-prune-sessions               # list orphans, prompt y/N
+#   claude-prune-sessions -y            # skip prompt, delete immediately
+#   claude-prune-sessions --check       # one-line summary if any; silent otherwise
+#   claude-prune-sessions --older-than N  # age threshold days (default 14)
+
+set -euo pipefail
+
+projects_dir="$HOME/.claude/projects"
+older_than=14
+mode="interactive"
+
+while (( $# )); do
+  case "${1:-}" in
+    -y|--yes)      mode="yes"; shift ;;
+    --check)       mode="check"; shift ;;
+    --older-than)  older_than="$2"; shift 2 ;;
+    -h|--help)     sed -n '2,14p' "$0" | sed 's/^# \?//'; exit 0 ;;
+    *) echo "claude-prune-sessions: unknown arg: $1" >&2; exit 2 ;;
+  esac
+done
+
+[[ -d "$projects_dir" ]] || exit 0
+
+# Heuristic decoder: try (a) all `-` → `/`, (b) `--` → `/.` then `-` → `/`.
+# Keep if either candidate is an existing dir. False-negatives (orphans we
+# fail to flag) are safer than false-positives (deleting live sessions).
+path_exists_for_name() {
+  local name="$1" a b
+  a="/${name//-//}"
+  [[ -d "$a" ]] && return 0
+  b="${name//--//.}"
+  b="/${b//-//}"
+  [[ -d "$b" ]] && return 0
+  return 1
+}
+
+# Portable: BSD (macOS) and GNU (Linux).
+cutoff_epoch=$(date -v "-${older_than}d" +%s 2>/dev/null || date -d "${older_than} days ago" +%s)
+
+orphans=()
+total_k=0
+for d in "$projects_dir"/*/; do
+  [[ -d "$d" ]] || continue
+  d="${d%/}"
+  name="${d##*/}"
+  d_epoch=$(stat -f %m "$d" 2>/dev/null || stat -c %Y "$d")
+  (( d_epoch <= cutoff_epoch )) || continue
+  path_exists_for_name "$name" && continue
+  orphans+=("$d")
+  total_k=$((total_k + $(du -sk "$d" 2>/dev/null | awk '{print $1}')))
+done
+
+n=${#orphans[@]}
+total_mb=$((total_k / 1024))
+
+if (( n == 0 )); then
+  [[ "$mode" != "check" ]] && echo "No orphan sessions older than ${older_than}d."
+  exit 0
+fi
+
+if [[ "$mode" == "check" ]]; then
+  echo "claude-prune-sessions: ${n} orphan session(s), ${total_mb}MB. Run \`claude-prune-sessions\` to clean."
+  exit 0
+fi
+
+echo "Orphan session dirs older than ${older_than}d:"
+for d in "${orphans[@]}"; do
+  mtime=$(stat -f '%Sm' -t '%Y-%m-%d' "$d" 2>/dev/null || stat -c '%y' "$d" | cut -d' ' -f1)
+  size=$(du -sh "$d" 2>/dev/null | awk '{print $1}')
+  printf '  %s  %6s  %s\n' "$mtime" "$size" "${d##*/}"
+done
+printf '  total: %d sessions, %d MB\n' "$n" "$total_mb"
+
+if [[ "$mode" != "yes" ]]; then
+  printf 'Delete? [y/N]: '
+  read -r ans
+  [[ "$ans" == "y" || "$ans" == "Y" ]] || { echo "aborted"; exit 0; }
+fi
+
+for d in "${orphans[@]}"; do
+  rm -rf "$d"
+done
+echo "removed $n session dir(s)"

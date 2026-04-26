@@ -5,12 +5,12 @@
 #   cp git/.gitconfig-work.example     git/.gitconfig-work      # fill in work identity
 #   cp git/.gitconfig-personal.example git/.gitconfig-personal  # fill in personal identity
 
+# Default: personal identity for any repo under ~. The ~/Work/ override below
+# wins for repos there because later includes take precedence.
+[includeIf "gitdir:~/"]
+    path = ~/dotfiles/git/.gitconfig-personal
 [includeIf "gitdir:~/Work/"]
     path = ~/dotfiles/git/.gitconfig-work
-[includeIf "gitdir:~/personal/"]
-    path = ~/dotfiles/git/.gitconfig-personal
-[includeIf "gitdir:~/dotfiles/"]
-    path = ~/dotfiles/git/.gitconfig-personal
 
 [init]
     defaultBranch = main

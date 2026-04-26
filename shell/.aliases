@@ -1,33 +1,106 @@
 # Generic shell aliases and functions. Project/machine-specific stuff goes in
 # ~/dotfiles/shell/.aliases.local (gitignored).
 
-# Claude worktree completion: suggest .claude/worktrees/* after -w/--worktree
+# Claude completion:
+#   after -w/--worktree → suggest existing worktrees
+#   after -p/--project  → suggest project slugs from auto-memory
 _claude_complete() {
-  local -a worktrees
-  if [[ "${words[$((CURRENT-1))]}" == "-w" || "${words[$((CURRENT-1))]}" == "--worktree" ]]; then
-    if [[ -d .claude/worktrees ]]; then
-      worktrees=(.claude/worktrees/*(/:t))
-      _describe 'worktree' worktrees
-    fi
-  else
-    _default
-  fi
+  local prev="${words[$((CURRENT-1))]}"
+  case "$prev" in
+    -w|--worktree)
+      if [[ -d .claude/worktrees ]]; then
+        local -a worktrees=(.claude/worktrees/*(/:t))
+        _describe 'worktree' worktrees
+      fi
+      ;;
+    -p|--project)
+      local root="$(git worktree list 2>/dev/null | awk 'NR==1{print $1}')"
+      if [[ -n "$root" ]]; then
+        local enc="${${root//\//-}//./-}"
+        local projdir="$HOME/.claude/projects/${enc}/memory/projects"
+        if [[ -d "$projdir" ]]; then
+          local -a projects=("$projdir"/*(/N:t))
+          # filter out the 'archive' pseudo-project
+          projects=(${projects:#archive})
+          _describe 'project' projects
+        fi
+      fi
+      ;;
+    *) _default ;;
+  esac
 }
 compdef _claude_complete claude
 
 # Quick cd into a worktree: wt <name>
+# Supports nested layout when -p is used: .claude/worktrees/<project>/<task>
+# Resolution order:
+#   1. exact path (accepts slash, e.g. "wt query-cent/report-port")
+#   2. leaf match one level deep (e.g. "wt report-port" finds it inside any project)
+#   3. fuzzy substring at depth 1 or 2
 wt() {
   if [[ -z "$1" ]]; then
-    ls -1 .claude/worktrees/ 2>/dev/null || echo "No worktrees found"
+    if [[ -d .claude/worktrees ]]; then
+      # list leaves: plain top-level worktrees + project/task pairs
+      local -a top nested
+      top=(.claude/worktrees/*(/N))
+      for d in $top; do
+        if [[ -e "$d/.git" ]]; then
+          print -- "${d#.claude/worktrees/}"
+        else
+          nested=("$d"/*(/N))
+          for n in $nested; do print -- "${n#.claude/worktrees/}"; done
+        fi
+      done
+    else
+      echo "No worktrees found"
+    fi
     return
   fi
-  cd ".claude/worktrees/$1" || return 1
+
+  # 1. exact path
+  if [[ -d ".claude/worktrees/$1" ]]; then
+    cd ".claude/worktrees/$1"
+    return
+  fi
+
+  # 2/3. gather candidates — exact leaf name first, then substring match
+  local -a exact fuzzy
+  exact=(.claude/worktrees/*/"$1"(/N))
+  fuzzy=(.claude/worktrees/*"$1"*(/N) .claude/worktrees/*/*"$1"*(/N))
+
+  local -a matches
+  if (( ${#exact[@]} )); then
+    matches=($exact)
+  else
+    matches=($fuzzy)
+  fi
+
+  if (( ${#matches[@]} == 1 )); then
+    cd "${matches[1]}"
+  elif (( ${#matches[@]} == 0 )); then
+    echo "wt: no worktree matching '$1'" >&2
+    return 1
+  else
+    echo "wt: ambiguous '$1' — matches:" >&2
+    printf '  %s\n' "${matches[@]#.claude/worktrees/}" >&2
+    return 1
+  fi
 }
 _wt_complete() {
-  local -a worktrees
+  local -a candidates
   if [[ -d .claude/worktrees ]]; then
-    worktrees=(.claude/worktrees/*(/:t))
-    _describe 'worktree' worktrees
+    # top-level worktree names + nested project/task names
+    local d n
+    for d in .claude/worktrees/*(/N); do
+      if [[ -e "$d/.git" ]]; then
+        candidates+=("${d:t}")
+      else
+        for n in "$d"/*(/N); do
+          candidates+=("${d:t}/${n:t}")
+        done
+      fi
+    done
+    _describe 'worktree' candidates
   fi
 }
 compdef _wt_complete wt
@@ -47,27 +120,67 @@ alias ghs='gh auth switch'
 # account header line in `gh auth status` output.
 alias ghw='gh auth status 2>&1 | awk "/Active account: true/ {print prev} {prev=\$0}"'
 
-# ── Lazy nvm ──────────────────────────────────────────────────────────────
-# Sourcing nvm.sh directly costs 200–500ms per shell. These stubs defer that
-# cost to the first invocation of nvm/node/npm/etc.
+# ── nvm: PATH-prepend default node; lazy stub for `nvm` only ──────────────
+# Sourcing nvm.sh at startup costs 200–500ms, and shell-function stubs for
+# node/yarn/etc. don't propagate to subshells — so Claude hooks, setup
+# scripts, and anything that shells out can't find node. Instead: read the
+# default version from nvm's alias file (~5ms) and prepend its bin to PATH.
+# Subshells inherit PATH, so node/npm/npx are available to every process.
+# Homebrew's /opt/homebrew/bin/yarn is already on PATH via brew init.
+#
+# The `nvm` command itself is a shell function (version switching), so it
+# stays a lazy stub that sources nvm.sh on first call.
+#
+# DOTFILES_NVM_SH_CANDIDATES can override the nvm.sh search list (for tests).
+_nvm_dir="${NVM_DIR:-$HOME/.nvm}"
+if [[ -d "$_nvm_dir/versions/node" ]]; then
+  _node_bin=""
+  if [[ -f "$_nvm_dir/alias/default" ]]; then
+    _ver="$(<"$_nvm_dir/alias/default")"
+    # Chase aliases (e.g. "lts/*" → "lts/iron" → "v18.17.0"); guard cycles
+    _guard=0
+    while [[ -f "$_nvm_dir/alias/$_ver" && $_guard -lt 5 ]]; do
+      _ver="$(<"$_nvm_dir/alias/$_ver")"
+      _guard=$((_guard + 1))
+    done
+    [[ "$_ver" == v* ]] || _ver="v$_ver"
+    # Direct version match; else prefix-match (e.g. "v20" → highest v20.x.x)
+    if [[ -d "$_nvm_dir/versions/node/$_ver/bin" ]]; then
+      _node_bin="$_nvm_dir/versions/node/$_ver/bin"
+    else
+      _node_bin="$(/bin/ls -1d "$_nvm_dir"/versions/node/"$_ver"*/bin 2>/dev/null | sort -V | tail -1)"
+    fi
+  fi
+  if [[ -z "$_node_bin" || ! -d "$_node_bin" ]]; then
+    _node_bin="$(/bin/ls -1d "$_nvm_dir"/versions/node/*/bin 2>/dev/null | sort -V | tail -1)"
+  fi
+  if [[ -n "$_node_bin" && -d "$_node_bin" ]]; then
+    export NVM_DIR="$_nvm_dir"
+    path=("$_node_bin" $path)
+  fi
+  unset _node_bin _ver _guard
+fi
+unset _nvm_dir
+
 _nvm_sh=""
-for _candidate in /opt/homebrew/opt/nvm/nvm.sh /usr/local/opt/nvm/nvm.sh "$HOME/.nvm/nvm.sh"; do
+if [[ -n "${DOTFILES_NVM_SH_CANDIDATES:-}" ]]; then
+  _nvm_candidates=(${=DOTFILES_NVM_SH_CANDIDATES})
+else
+  _nvm_candidates=(/opt/homebrew/opt/nvm/nvm.sh /usr/local/opt/nvm/nvm.sh "$HOME/.nvm/nvm.sh")
+fi
+for _candidate in $_nvm_candidates; do
   [[ -s "$_candidate" ]] && { _nvm_sh="$_candidate"; break }
 done
-unset _candidate
+unset _candidate _nvm_candidates
 
 if [[ -n "$_nvm_sh" ]]; then
-  export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
-  _nvm_load() {
-    unset -f nvm node npm npx yarn pnpm 2>/dev/null
-    \. "$_nvm_sh"
-  }
-  # Define one stub per command: first call sources nvm + replays the call.
-  for _cmd in nvm node npm npx yarn pnpm; do
-    eval "${_cmd}() { _nvm_load; ${_cmd} \"\$@\"; }"
-  done
-  unset _cmd
+  eval "nvm() {
+    unset -f nvm 2>/dev/null
+    \. '$_nvm_sh'
+    nvm \"\$@\"
+  }"
 fi
+unset _nvm_sh
 
 # ── Per-directory gh account auto-switch ──────────────────────────────────
 # Sets GH_TOKEN per shell (not global — each terminal is independent).
@@ -88,6 +201,14 @@ _gh_set_token() {
 auto_gh_account() {
   [[ -z "${CLAUDE_WORK_PATH:-}" && -z "${CLAUDE_PERSONAL_PATHS:-}" ]] && return
 
+  # Work path wins over personal paths — work is a specific override of the
+  # broader personal default (e.g. CLAUDE_PERSONAL_PATHS=$HOME, CLAUDE_WORK_PATH=$HOME/Work).
+  if [[ -n "${CLAUDE_WORK_PATH:-}" ]] \
+     && { [[ "$PWD" == "$CLAUDE_WORK_PATH" ]] || [[ "$PWD" == "$CLAUDE_WORK_PATH"/* ]]; }; then
+    _gh_set_token "${GITHUB_TOKEN_WORK:-}"
+    return
+  fi
+
   local p
   for p in ${=CLAUDE_PERSONAL_PATHS}; do
     if [[ "$PWD" == "$p" || "$PWD" == "$p"/* ]]; then
@@ -95,12 +216,6 @@ auto_gh_account() {
       return
     fi
   done
-
-  if [[ -n "${CLAUDE_WORK_PATH:-}" ]] \
-     && { [[ "$PWD" == "$CLAUDE_WORK_PATH" ]] || [[ "$PWD" == "$CLAUDE_WORK_PATH"/* ]]; }; then
-    _gh_set_token "${GITHUB_TOKEN_WORK:-}"
-    return
-  fi
 
   unset GH_TOKEN
 }
@@ -113,13 +228,33 @@ add-zsh-hook chpwd auto_gh_account
 #   export CLAUDE_SIBLING_PAIRS="foo-frontend:foo-backend,widget-web:widget-api"
 # Running `claude` from one member of a pair adds the other via --add-dir.
 #
-# Worktree — `claude -w <name>` enters or creates .claude/worktrees/<name>
+# Worktree — `claude -w <task>` enters or creates .claude/worktrees/<task>
 # and auto-names the session. Runs $REPO/scripts/setup-worktree.sh in the
 # background if present.
+#
+# Project — `claude -p <slug> -w <task>` nests under the project:
+#   .claude/worktrees/<slug>/<task>/   on branch <slug>/<task>
+# <slug> is fuzzy-matched against projects defined in auto-memory
+# (~/.claude/projects/<enc-repo-path>/memory/projects/*). Unknown slug =
+# treat as kickoff (kept verbatim). CLAUDE_PROJECT_SLUG is exported to the
+# session so Claude's startup can auto-load projects/<slug>/state.md.
 claude() {
   local -a args remaining
   local cwd="${PWD:t}"
-  local worktree_name=""
+  local worktree_name="" project_slug=""
+
+  # Orphan-session nag — runs `claude-prune-sessions --check` at most once
+  # per 24h; prints a one-line reminder if orphans exist, otherwise silent.
+  {
+    local _marker="$HOME/.cache/claude-prune-last"
+    local _now=$(date +%s)
+    local _last=0
+    [[ -f "$_marker" ]] && _last=$(stat -f %m "$_marker" 2>/dev/null || stat -c %Y "$_marker" 2>/dev/null || echo 0)
+    if (( _now - _last > 86400 )) && command -v claude-prune-sessions >/dev/null 2>&1; then
+      mkdir -p "${_marker:h}" && : > "$_marker"
+      claude-prune-sessions --check 2>/dev/null
+    fi
+  }
 
   if [[ "$1" == "--solo" ]]; then
     shift
@@ -136,25 +271,141 @@ claude() {
     done
   fi
 
-  # Single-pass arg scan: extract -w and collect the rest
+  # Single-pass arg scan: extract -w / -p and collect the rest
   while (( $# )); do
     case "$1" in
       -w|--worktree) worktree_name="$2"; shift 2 ;;
+      -p|--project)  project_slug="$2";  shift 2 ;;
       *)             remaining+=("$1"); shift ;;
     esac
   done
 
-  if [[ -n "$worktree_name" && -d ".claude/worktrees/$worktree_name" ]]; then
-    echo "Worktree '$worktree_name' exists — entering it with --continue"
-    (cd ".claude/worktrees/$worktree_name" && command claude "${args[@]}" "${remaining[@]}" --continue -n "$worktree_name")
-  elif [[ -n "$worktree_name" ]]; then
-    mkdir -p .claude/worktrees
-    git worktree add ".claude/worktrees/$worktree_name" -b "$worktree_name" || return 1
-    echo "Created worktree '$worktree_name' on branch '$worktree_name'"
-    if [[ -x "$PWD/scripts/setup-worktree.sh" ]]; then
-      (cd ".claude/worktrees/$worktree_name" && bash "$PWD/scripts/setup-worktree.sh") &>/dev/null & disown
+  # -p requires -w (a project is long-lived; each task is its own worktree)
+  if [[ -n "$project_slug" && -z "$worktree_name" ]]; then
+    echo "claude: -p requires -w <task> (projects span many worktrees; pick a task name)" >&2
+    return 1
+  fi
+
+  # Resolve project slug against auto-memory (fuzzy substring match).
+  # Unknown slug is kept verbatim — that signals kickoff of a new project.
+  if [[ -n "$project_slug" ]]; then
+    local root="$(git worktree list 2>/dev/null | awk 'NR==1{print $1}')"
+    if [[ -n "$root" ]]; then
+      local enc="${${root//\//-}//./-}"
+      local projdir="$HOME/.claude/projects/${enc}/memory/projects"
+      if [[ -d "$projdir" ]]; then
+        local -a exact=("$projdir"/"$project_slug"(/N:t))
+        local -a fuzzy=("$projdir"/*"$project_slug"*(/N:t))
+        fuzzy=(${fuzzy:#archive})
+        if (( ${#exact[@]} == 1 )); then
+          project_slug="${exact[1]}"
+        elif (( ${#fuzzy[@]} == 1 )); then
+          project_slug="${fuzzy[1]}"
+          echo "claude: resolved project → $project_slug"
+        elif (( ${#fuzzy[@]} > 1 )); then
+          echo "claude: ambiguous project '$project_slug' — matches: ${fuzzy[*]}" >&2
+          return 1
+        else
+          echo "claude: '$project_slug' is new — will be treated as kickoff"
+        fi
+      fi
     fi
-    (cd ".claude/worktrees/$worktree_name" && command claude "${args[@]}" "${remaining[@]}" -n "$worktree_name")
+  fi
+
+  # Auto-promote: if -w <task> without -p and no flat worktree exists, look
+  # for an existing nested match (exactly one). If found, adopt that
+  # project implicitly — user just resumed work without retyping -p.
+  if [[ -n "$worktree_name" && -z "$project_slug" \
+        && ! -d ".claude/worktrees/$worktree_name" ]]; then
+    local -a nested=(.claude/worktrees/*/"$worktree_name"(/N))
+    if (( ${#nested[@]} == 1 )); then
+      project_slug="${${nested[1]:h}:t}"
+      echo "claude: '$worktree_name' lives under project '$project_slug' — resuming there"
+    elif (( ${#nested[@]} > 1 )); then
+      echo "claude: '$worktree_name' exists in multiple projects:" >&2
+      printf '  %s\n' "${nested[@]#.claude/worktrees/}" >&2
+      echo "       disambiguate with -p <project>" >&2
+      return 1
+    fi
+  fi
+
+  # Compute worktree path + branch name
+  local wt_path wt_branch session_name
+  if [[ -n "$project_slug" ]]; then
+    wt_path=".claude/worktrees/$project_slug/$worktree_name"
+    wt_branch="$project_slug/$worktree_name"
+    session_name="$project_slug:$worktree_name"
+  elif [[ -n "$worktree_name" ]]; then
+    wt_path=".claude/worktrees/$worktree_name"
+    wt_branch="$worktree_name"
+    session_name="$worktree_name"
+  fi
+
+  # Collision guard: refuse -w <slug> when <slug> is a project container
+  if [[ -z "$project_slug" && -n "$worktree_name" \
+        && -d ".claude/worktrees/$worktree_name" \
+        && ! -e ".claude/worktrees/$worktree_name/.git" ]]; then
+    echo "claude: '.claude/worktrees/$worktree_name' is a project container, not a worktree." >&2
+    echo "       Use: claude -p $worktree_name -w <task>" >&2
+    return 1
+  fi
+  # Collision guard: refuse -p <slug> when <slug> is a plain worktree
+  if [[ -n "$project_slug" && -e ".claude/worktrees/$project_slug/.git" ]]; then
+    echo "claude: '.claude/worktrees/$project_slug' is already a plain worktree — can't nest under it." >&2
+    echo "       Remove it (\`git worktree remove\`) or pick a different project name." >&2
+    return 1
+  fi
+
+  local -a pre_env=()
+  [[ -n "$project_slug" ]] && pre_env=(env "CLAUDE_PROJECT_SLUG=$project_slug")
+
+  # Adoption: -p <slug> -w <task> but the task already exists flat at
+  # .claude/worktrees/<task> (no -p was passed originally). Move it under
+  # the project so subsequent sessions use the right path. Branch name is
+  # left alone — cosmetic, and renaming it complicates remote tracking.
+  # Session history is keyed by cwd (stored at
+  # ~/.claude/projects/<abs-path-with-slashes-and-dots-as-dashes>/), so we
+  # migrate that dir alongside the worktree or --continue won't find the
+  # prior conversation.
+  if [[ -n "$project_slug" && ! -d "$wt_path" \
+        && -d ".claude/worktrees/$worktree_name" \
+        && -e ".claude/worktrees/$worktree_name/.git" ]]; then
+    echo "Adopting '.claude/worktrees/$worktree_name' into project '$project_slug'"
+    local old_abs="$PWD/.claude/worktrees/$worktree_name"
+    local new_abs="$PWD/$wt_path"
+    mkdir -p "${wt_path:h}"
+    git worktree move ".claude/worktrees/$worktree_name" "$wt_path" || return 1
+    echo "  moved → $wt_path (branch '$worktree_name' unchanged)"
+    # Migrate session history: encode abs paths (/ and . → -)
+    local old_enc="${${old_abs//\//-}//./-}"
+    local new_enc="${${new_abs//\//-}//./-}"
+    if [[ -d "$HOME/.claude/projects/$old_enc" && ! -d "$HOME/.claude/projects/$new_enc" ]]; then
+      mv "$HOME/.claude/projects/$old_enc" "$HOME/.claude/projects/$new_enc"
+      echo "  migrated session history → $new_enc"
+    fi
+  fi
+
+  if [[ -n "$wt_path" && -d "$wt_path" ]]; then
+    echo "Worktree '$session_name' exists — entering it with --continue"
+    (cd "$wt_path" && "${pre_env[@]}" command claude "${args[@]}" "${remaining[@]}" --continue -n "$session_name")
+  elif [[ -n "$wt_path" ]]; then
+    mkdir -p "${wt_path:h}"
+    git worktree add "$wt_path" -b "$wt_branch" || return 1
+    echo "Created worktree '$session_name' on branch '$wt_branch'"
+    # Resolve absolute paths in the parent shell BEFORE backgrounding —
+    # `$PWD` evaluated inside `(cd ... && ...)` resolves to the new worktree
+    # (which doesn't have the script). Pass wt_path as $1 so setup-worktree.sh
+    # operates on the right worktree regardless of its own cwd.
+    local _setup_script="$PWD/scripts/setup-worktree.sh"
+    local _wt_abs="$PWD/$wt_path"
+    if [[ -x "$_setup_script" ]]; then
+      local _setup_log="${TMPDIR:-/tmp}/claude-worktree-setup.log"
+      bash "$_setup_script" "$_wt_abs" >>"$_setup_log" 2>&1 & disown
+      echo "  setup log → $_setup_log"
+    else
+      echo "  ⚠ scripts/setup-worktree.sh missing at repo root — skipping bootstrap" >&2
+    fi
+    (cd "$wt_path" && "${pre_env[@]}" command claude "${args[@]}" "${remaining[@]}" -n "$session_name")
   else
     command claude "${args[@]}" "${remaining[@]}"
   fi
