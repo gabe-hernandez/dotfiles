@@ -12,13 +12,13 @@
 # Parses `git status --porcelain=v2` in pure zsh — no grep subprocesses.
 _git_state() {
   local dir="${1:-.}"
-  local status
-  status=$(GIT_OPTIONAL_LOCKS=0 git -C "$dir" status --porcelain=v2 2>/dev/null) || {
+  local git_status
+  git_status=$(GIT_OPTIONAL_LOCKS=0 git -C "$dir" status --porcelain=v2 2>/dev/null) || {
     echo none
     return
   }
 
-  [[ -z "$status" ]] && { echo clean; return }
+  [[ -z "$git_status" ]] && { echo clean; return }
 
   # Porcelain v2 line formats we care about:
   #   1 XY ...   → ordinary change (X=staged, Y=unstaged, '.'=unchanged)
@@ -33,7 +33,7 @@ _git_state() {
       [12]' '.[!.]*)  unstaged=1 ;;
       '? '*)          untracked=1 ;;
     esac
-  done <<<"$status"
+  done <<<"$git_status"
 
   (( staged ))    && { echo staged;    return }
   (( unstaged ))  && { echo unstaged;  return }

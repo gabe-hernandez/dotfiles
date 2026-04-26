@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# claude-pattern-audit — scan Claude Code transcripts for repeated anti-patterns.
+#
+# An anti-pattern is a symptom-level workaround that keeps getting applied
+# (sourcing nvm in a script, masking errors with `|| true`, bypassing a
+# project helper). Repeated occurrences suggest a root-cause worth fixing once
+# instead of patching per-file.
+#
+# Usage:
+#   claude-pattern-audit                     # last 30 days, all patterns
+#   claude-pattern-audit --days N            # window in days (default 30)
+#   claude-pattern-audit --pattern NAME      # filter to one pattern
+#   claude-pattern-audit --list              # list defined patterns
+#
+# Requires: jq.
+
+set -euo pipefail
+
+projects_dir="$HOME/.claude/projects"
+days=30
+filter_pattern=""
+list_only=0
+
+while (( $# )); do
+  case "${1:-}" in
+    --days)     days="$2"; shift 2 ;;
+    --pattern)  filter_pattern="$2"; shift 2 ;;
+    --list)     list_only=1; shift ;;
+    -h|--help)  sed -n '2,15p' "$0" | sed 's/^# \?//'; exit 0 ;;
+    *) echo "claude-pattern-audit: unknown arg: $1" >&2; exit 2 ;;
+  esac
+done
+
+command -v jq >/dev/null 2>&1 || { echo "claude-pattern-audit: jq required" >&2; exit 1; }
+
+# Parallel arrays. Add new patterns by appending to all four.
+pattern_names=(
+  nvm-sh-source
+  path-nvm-manipulation
+  error-masking-bare
+  npx-eslint-direct
+  tsc-eslint-chain
+)
+pattern_regex=(
+  '(source|^\.)[[:space:]]+[^;&|]*nvm\.sh'
+  'PATH=[^;&|]*nvm[^;&|]*/bin'
+  '\|\|[[:space:]]*true[[:space:]]*$'
+  'npx[[:space:]]+eslint'
+  '(npx[[:space:]]+)?tsc[^|]*&&[^|]*(npx[[:space:]]+)?eslint'
+)
+pattern_desc=(
+  "Sourcing nvm.sh inside a script"
+  "Manual PATH-with-nvm edit inside a script"
+  "Masking failure with '|| true' without a comment"
+  "Running eslint via npx directly"
+  "Chaining tsc + eslint manually"
+)
+pattern_suggest=(
+  "Shell init should put node in PATH — see ~/dotfiles/shell/.aliases nvm block"
+  "Same as above — shell-init should handle this"
+  "Handle the error explicitly OR add a trailing comment naming the reason"
+  "Use 'yarn lint' — matches CI, per feedback_lint_command.md"
+  "Use 'claude-preflight' or yarn scripts — per feedback_use_preflight.md"
+)
+
+if (( list_only )); then
+  printf '%-26s  %s\n' "NAME" "DESCRIPTION"
+  for i in "${!pattern_names[@]}"; do
+    printf '%-26s  %s\n' "${pattern_names[$i]}" "${pattern_desc[$i]}"
+  done
+  exit 0
+fi
+
+cutoff_epoch=$(date -v "-${days}d" +%s 2>/dev/null || date -d "${days} days ago" +%s)
+
+jsonls=()
+for f in "$projects_dir"/*/*.jsonl; do
+  [[ -f "$f" ]] || continue
+  mt=$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f")
+  (( mt >= cutoff_epoch )) || continue
+  jsonls+=("$f")
+done
+
+if (( ${#jsonls[@]} == 0 )); then
+  echo "No transcripts in the last ${days}d."
+  exit 0
+fi
+
+# Cache: extract tool_use content per file ONCE, reuse across patterns.
+# Format: one record per line, newlines flattened to spaces.
+tmp_extract=$(mktemp -d)
+trap 'rm -rf "$tmp_extract"' EXIT
+
+for f in "${jsonls[@]}"; do
+  out="$tmp_extract/$(basename "$f").txt"
+  jq -r '
+    select(.type == "assistant") |
+    .message.content[]? |
+    select(.type == "tool_use") |
+    select(.name == "Bash" or .name == "Edit" or .name == "Write") |
+    (.input.command // .input.new_string // .input.content // "") |
+    gsub("\n"; " ")
+  ' "$f" 2>/dev/null > "$out" || true
+done
+
+found_any=0
+for i in "${!pattern_names[@]}"; do
+  name="${pattern_names[$i]}"
+  regex="${pattern_regex[$i]}"
+  desc="${pattern_desc[$i]}"
+  suggest="${pattern_suggest[$i]}"
+  [[ -n "$filter_pattern" && "$name" != "$filter_pattern" ]] && continue
+
+  total=0
+  session_count=0
+  latest_mt=0
+  latest_session=""
+  latest_example=""
+
+  for f in "${jsonls[@]}"; do
+    extract="$tmp_extract/$(basename "$f").txt"
+    [[ -s "$extract" ]] || continue
+    matches=$(grep -cE "$regex" "$extract" 2>/dev/null || true)
+    if (( matches > 0 )); then
+      total=$((total + matches))
+      session_count=$((session_count + 1))
+      mt=$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f")
+      if (( mt > latest_mt )); then
+        latest_mt=$mt
+        latest_session=$(basename "$f" .jsonl)
+        latest_example=$(grep -oE "$regex" "$extract" 2>/dev/null | head -1 | cut -c1-80)
+      fi
+    fi
+  done
+
+  if (( total > 0 )); then
+    found_any=1
+    printf 'PATTERN: %s\n' "$name"
+    printf '  %s\n' "$desc"
+    printf '  Fix: %s\n' "$suggest"
+    printf '  %d occurrence(s), %d session(s)\n' "$total" "$session_count"
+    [[ -n "$latest_example" ]] && printf '  Latest: %s (%s) — %s\n' \
+      "$(date -r "$latest_mt" '+%Y-%m-%d' 2>/dev/null || date -d @"$latest_mt" '+%Y-%m-%d')" \
+      "${latest_session:0:12}" "$latest_example"
+    printf '\n'
+  fi
+done
+
+(( found_any )) || echo "No anti-patterns found in the last ${days}d."
