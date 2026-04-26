@@ -392,8 +392,18 @@ claude() {
     mkdir -p "${wt_path:h}"
     git worktree add "$wt_path" -b "$wt_branch" || return 1
     echo "Created worktree '$session_name' on branch '$wt_branch'"
-    if [[ -x "$PWD/scripts/setup-worktree.sh" ]]; then
-      (cd "$wt_path" && bash "$PWD/scripts/setup-worktree.sh") &>/dev/null & disown
+    # Resolve absolute paths in the parent shell BEFORE backgrounding —
+    # `$PWD` evaluated inside `(cd ... && ...)` resolves to the new worktree
+    # (which doesn't have the script). Pass wt_path as $1 so setup-worktree.sh
+    # operates on the right worktree regardless of its own cwd.
+    local _setup_script="$PWD/scripts/setup-worktree.sh"
+    local _wt_abs="$PWD/$wt_path"
+    if [[ -x "$_setup_script" ]]; then
+      local _setup_log="${TMPDIR:-/tmp}/claude-worktree-setup.log"
+      bash "$_setup_script" "$_wt_abs" >>"$_setup_log" 2>&1 & disown
+      echo "  setup log → $_setup_log"
+    else
+      echo "  ⚠ scripts/setup-worktree.sh missing at repo root — skipping bootstrap" >&2
     fi
     (cd "$wt_path" && "${pre_env[@]}" command claude "${args[@]}" "${remaining[@]}" -n "$session_name")
   else
