@@ -122,11 +122,11 @@ alias ghw='gh auth status 2>&1 | awk "/Active account: true/ {print prev} {prev=
 
 # ── nvm: PATH-prepend default node; lazy stub for `nvm` only ──────────────
 # Sourcing nvm.sh at startup costs 200–500ms, and shell-function stubs for
-# node/yarn/etc. don't propagate to subshells — so Claude hooks, setup
+# node/pnpm/etc. don't propagate to subshells — so Claude hooks, setup
 # scripts, and anything that shells out can't find node. Instead: read the
 # default version from nvm's alias file (~5ms) and prepend its bin to PATH.
 # Subshells inherit PATH, so node/npm/npx are available to every process.
-# Homebrew's /opt/homebrew/bin/yarn is already on PATH via brew init.
+# corepack shims (pnpm/yarn) live in this same nvm bin dir, so they ride the PATH prepend too.
 #
 # The `nvm` command itself is a shell function (version switching), so it
 # stays a lazy stub that sources nvm.sh on first call.
@@ -386,8 +386,21 @@ claude() {
   fi
 
   if [[ -n "$wt_path" && -d "$wt_path" ]]; then
-    echo "Worktree '$session_name' exists — entering it with --continue"
-    (cd "$wt_path" && "${pre_env[@]}" command claude "${args[@]}" "${remaining[@]}" --continue -n "$session_name")
+    # Resume only if a conversation was actually saved. The dir exists the
+    # instant `git worktree add` runs, but Claude writes a transcript only
+    # after a first message — ^C before that leaves a dir with no history,
+    # and an unconditional --continue then hard-fails with no way back in.
+    local _wt_abs="$PWD/$wt_path"
+    local _enc="${${_wt_abs//\//-}//./-}"
+    local -a _prior=("$HOME/.claude/projects/$_enc"/*.jsonl(N))
+    local -a _resume=()
+    if (( ${#_prior[@]} )); then
+      _resume=(--continue)
+      echo "Worktree '$session_name' exists — entering it with --continue"
+    else
+      echo "Worktree '$session_name' exists (no saved conversation) — starting fresh"
+    fi
+    (cd "$wt_path" && "${pre_env[@]}" command claude "${args[@]}" "${remaining[@]}" "${_resume[@]}" -n "$session_name")
   elif [[ -n "$wt_path" ]]; then
     mkdir -p "${wt_path:h}"
     git worktree add "$wt_path" -b "$wt_branch" || return 1
