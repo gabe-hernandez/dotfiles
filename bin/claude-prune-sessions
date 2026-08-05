@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # claude-prune-sessions — list/delete orphaned Claude Code session dirs.
 #
-# An orphan is ~/.claude/projects/<enc>/ whose encoded path no longer
-# resolves to a directory on disk. The encoding replaces `/` and `.` with
-# `-`; reverse is ambiguous, so we try two heuristics and keep the session
-# if either yields an existing dir.
+# A session dir lives at ~/.claude/projects/<enc>/ where <enc> is the session's
+# cwd with both `/` and `.` replaced by `-`. That encoding is lossy — a literal
+# `-` in the path is indistinguishable from an encoded `/` or `.` — so decoding
+# the dir name mis-resolves any repo whose path contains a dash and would flag
+# LIVE sessions as orphans. Instead we read the `cwd` field recorded inside the
+# session JSONL and test whether THAT path still exists:
+#   - cwd recorded and missing  -> orphan (prunable)
+#   - cwd recorded and present  -> live (kept, silently)
+#   - no cwd found              -> indeterminate (listed, never auto-deleted)
 #
 # Usage:
 #   claude-prune-sessions               # list orphans, prompt y/N
@@ -23,47 +28,70 @@ while (( $# )); do
     -y|--yes)      mode="yes"; shift ;;
     --check)       mode="check"; shift ;;
     --older-than)  older_than="$2"; shift 2 ;;
-    -h|--help)     sed -n '2,14p' "$0" | sed 's/^# \?//'; exit 0 ;;
+    -h|--help)     sed -n '2,20p' "$0" | sed 's/^# \?//'; exit 0 ;;
     *) echo "claude-prune-sessions: unknown arg: $1" >&2; exit 2 ;;
   esac
 done
 
 [[ -d "$projects_dir" ]] || exit 0
 
-# Heuristic decoder: try (a) all `-` → `/`, (b) `--` → `/.` then `-` → `/`.
-# Keep if either candidate is an existing dir. False-negatives (orphans we
-# fail to flag) are safer than false-positives (deleting live sessions).
-path_exists_for_name() {
-  local name="$1" a b
-  a="/${name//-//}"
-  [[ -d "$a" ]] && return 0
-  b="${name//--//.}"
-  b="/${b//-//}"
-  [[ -d "$b" ]] && return 0
-  return 1
+# Encode a path the way Claude Code names its session dir: `/` and `.` -> `-`.
+encode_path() { local p="${1//\//-}"; printf '%s' "${p//./-}"; }
+
+# Classify a session dir as live | orphan | indeterminate.
+#
+# The dir at projects/<enc>/ is NAMED for one canonical cwd, but its JSONL can
+# reference many cwds (session migration/adoption, resumes, subdir navigation),
+# so "first cwd wins" is unreliable — it may hit an unrelated, since-removed
+# worktree and mis-flag a live session. Encoding is deterministic while decoding
+# is ambiguous, so we pick the canonical cwd by re-encoding each referenced cwd
+# and matching it against the dir name, then test only that one:
+#   canonical found & exists  -> live
+#   canonical found & missing -> orphan
+#   canonical not found       -> indeterminate (never auto-deleted)
+classify_dir() {
+  local dir="$1" cwd
+  local name="${dir##*/}"   # separate line: bash won't see $dir if set in same `local`
+  while IFS= read -r cwd; do
+    [[ -n "$cwd" ]] || continue
+    if [[ "$(encode_path "$cwd")" == "$name" ]]; then
+      if [[ -d "$cwd" ]]; then echo live; else echo orphan; fi
+      return
+    fi
+  done < <(grep -rho '"cwd":"[^"]*"' "$dir" 2>/dev/null | sed 's/^"cwd":"//; s/"$//' | sort -u)
+  echo indeterminate
 }
 
 # Portable: BSD (macOS) and GNU (Linux).
 cutoff_epoch=$(date -v "-${older_than}d" +%s 2>/dev/null || date -d "${older_than} days ago" +%s)
 
 orphans=()
+indeterminate=()
 total_k=0
 for d in "$projects_dir"/*/; do
   [[ -d "$d" ]] || continue
   d="${d%/}"
-  name="${d##*/}"
   d_epoch=$(stat -f %m "$d" 2>/dev/null || stat -c %Y "$d")
   (( d_epoch <= cutoff_epoch )) || continue
-  path_exists_for_name "$name" && continue
-  orphans+=("$d")
-  total_k=$((total_k + $(du -sk "$d" 2>/dev/null | awk '{print $1}')))
+  case "$(classify_dir "$d")" in
+    live)   continue ;;                     # canonical cwd exists — keep, silently
+    orphan)
+      orphans+=("$d")
+      total_k=$((total_k + $(du -sk "$d" 2>/dev/null | awk '{print $1}')))
+      ;;
+    *)      indeterminate+=("$d") ;;         # canonical cwd unknown — never auto-delete
+  esac
 done
 
 n=${#orphans[@]}
+n_ind=${#indeterminate[@]}
 total_mb=$((total_k / 1024))
 
 if (( n == 0 )); then
   [[ "$mode" != "check" ]] && echo "No orphan sessions older than ${older_than}d."
+  if (( n_ind > 0 )) && [[ "$mode" != "check" ]]; then
+    printf '(%d session dir(s) had no recorded cwd — left untouched; inspect manually)\n' "$n_ind"
+  fi
   exit 0
 fi
 
@@ -72,13 +100,14 @@ if [[ "$mode" == "check" ]]; then
   exit 0
 fi
 
-echo "Orphan session dirs older than ${older_than}d:"
+echo "Orphan session dirs older than ${older_than}d (recorded cwd no longer exists):"
 for d in "${orphans[@]}"; do
   mtime=$(stat -f '%Sm' -t '%Y-%m-%d' "$d" 2>/dev/null || stat -c '%y' "$d" | cut -d' ' -f1)
   size=$(du -sh "$d" 2>/dev/null | awk '{print $1}')
   printf '  %s  %6s  %s\n' "$mtime" "$size" "${d##*/}"
 done
 printf '  total: %d sessions, %d MB\n' "$n" "$total_mb"
+(( n_ind > 0 )) && printf '  (%d dir(s) with no recorded cwd left untouched)\n' "$n_ind"
 
 if [[ "$mode" != "yes" ]]; then
   printf 'Delete? [y/N]: '
