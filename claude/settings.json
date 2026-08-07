@@ -9,7 +9,8 @@
       "mcp__claude_ai_Notion__notion-get-comments",
       "mcp__claude_ai_Notion__notion-get-teams",
       "mcp__claude_ai_Notion__notion-get-users"
-    ]
+    ],
+    "defaultMode": "auto"
   },
   "hooks": {
     "PreCompact": [
@@ -18,6 +19,17 @@
           {
             "type": "command",
             "command": "osascript -e 'display notification \"Context window is full — compacting now\" with title \"Claude Code\" sound name \"Basso\"'",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=~/.claude/message-times.log; now=$(date +%s); iso=$(date -u +%Y-%m-%dT%H:%M:%SZ); prev=$(tail -1 \"$f\" 2>/dev/null | awk '{print $1}'); gap=\"\"; [ -n \"$prev\" ] && d=$((now-prev)) && gap=\" (+$((d/60))m$((d%60))s)\"; echo \"$now $iso$gap\" >> \"$f\"; exit 0",
             "async": true
           }
         ]
@@ -43,5 +55,10 @@
         "repo": "anthropics/claude-plugins-official"
       }
     }
-  }
+  },
+  "tui": "fullscreen",
+  "skipWorkflowUsageWarning": true,
+  "showMessageTimestamps": true,
+  "skipAutoPermissionPrompt": true,
+  "model": "fable"
 }

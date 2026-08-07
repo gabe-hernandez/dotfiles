@@ -39,4 +39,5 @@
   "claudeCode.preferredLocation": "panel",
   "workbench.startupEditor": "none",
   "chat.editing.confirmEditRequestRetry": false,
+  "workbench.secondarySideBar.defaultVisibility": "hidden",
 }

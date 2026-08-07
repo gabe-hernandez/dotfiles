@@ -39,3 +39,4 @@ export PATH="$HOME/dotfiles/bin:$HOME/.local/bin:$PATH"
 # Prime GH_TOKEN for the initial shell now that all env + config is loaded.
 # The chpwd hook defined in .aliases handles every subsequent cd.
 typeset -f auto_gh_account &>/dev/null && auto_gh_account
+export PATH="/opt/homebrew/opt/postgresql@17/bin:$PATH"
