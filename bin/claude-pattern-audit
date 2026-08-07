@@ -59,8 +59,8 @@ pattern_suggest=(
   "Shell init should put node in PATH — see ~/dotfiles/shell/.aliases nvm block"
   "Same as above — shell-init should handle this"
   "Handle the error explicitly OR add a trailing comment naming the reason"
-  "Use 'yarn lint' — matches CI, per feedback_lint_command.md"
-  "Use 'claude-preflight' or yarn scripts — per feedback_use_preflight.md"
+  "Use 'pnpm lint' — matches CI, per feedback_lint_command.md"
+  "Use 'claude-preflight' or pnpm scripts — per feedback_use_preflight.md"
 )
 
 if (( list_only )); then
