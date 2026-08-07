@@ -1,0 +1,393 @@
+#!/usr/bin/env bash
+# claude-code-audit — scan a git diff for comment + duplication anti-patterns.
+#
+# Reports, never fixes. Pull it whenever a change feels like it's carrying
+# more prose than it earns.
+#
+# The checks target signatures, not length. A long comment that tells the
+# reader something the code can't is fine; a short one that narrates the
+# change, or restates the name below it, is not.
+#
+# Usage:
+#   claude-code-audit                     # branch work vs merge-base with main
+#   claude-code-audit --base REF          # diff against an explicit ref
+#   claude-code-audit --range A..B        # audit a committed range
+#   claude-code-audit --check NAME        # filter to one check
+#   claude-code-audit --list              # list checks
+#
+# Exit: 0 clean, 1 findings, 2 usage error.
+#
+# Suppress a block with `audit-ok` anywhere in it. Blocks carrying a ticket
+# or PR reference are skipped — that decision already has a home.
+#
+# Targets bash 3.2 (macOS system bash): no mapfile, no associative arrays.
+
+set -euo pipefail
+
+self=claude-code-audit
+base_ref=""
+range_from=""
+range_to=""
+filter_check=""
+list_only=0
+
+checks="reviewer-address essay-one-liner restatement near-duplicate"
+
+describe_check() {
+  case "$1" in
+    reviewer-address) echo "Comment narrates the change instead of the code" ;;
+    essay-one-liner)  echo "Multi-line comment stacked above a single statement" ;;
+    restatement)      echo "Comment repeats the identifier beneath it" ;;
+    near-duplicate)   echo "Near-identical blocks added in the same change" ;;
+  esac
+}
+
+advise_check() {
+  case "$1" in
+    reviewer-address)
+      echo "Written for whoever reviews the change, not whoever reads the code. Move it to the PR body; if it needs more than that, it needs a ticket." ;;
+    essay-one-liner)
+      echo "Prose stacked over one statement. Name the thing so the line explains itself." ;;
+    restatement)
+      echo "Says what the identifier below already says. Delete it, or fix the name if it doesn't." ;;
+    near-duplicate)
+      echo "Same shape added twice. Extract the shared part before it drifts." ;;
+  esac
+}
+
+while (( $# )); do
+  case "${1:-}" in
+    --base)   base_ref="${2:-}"; shift 2 ;;
+    --range)  range_from="${2%%..*}"; range_to="${2##*..}"; shift 2 ;;
+    --check)  filter_check="${2:-}"; shift 2 ;;
+    --list)   list_only=1; shift ;;
+    -h|--help) sed -n '2,21p' "$0" | sed 's/^# \?//'; exit 0 ;;
+    *) echo "$self: unknown arg: $1" >&2; exit 2 ;;
+  esac
+done
+
+if (( list_only )); then
+  printf '%-18s  %s\n' "NAME" "DESCRIPTION"
+  for n in $checks; do printf '%-18s  %s\n' "$n" "$(describe_check "$n")"; done
+  exit 0
+fi
+
+if [[ -n "$filter_check" ]]; then
+  ok=0
+  for n in $checks; do [[ "$n" == "$filter_check" ]] && ok=1; done
+  (( ok )) || { echo "$self: unknown check: $filter_check (try --list)" >&2; exit 2; }
+fi
+
+git rev-parse --git-dir >/dev/null 2>&1 || { echo "$self: not a git repo" >&2; exit 2; }
+
+# Resolve what we're comparing. Without --range, content comes from the
+# worktree so uncommitted work is audited too.
+if [[ -n "$range_from" ]]; then
+  base="$range_from"
+  head_ref="$range_to"
+  label="$range_from..$range_to"
+elif [[ -n "$base_ref" ]]; then
+  base=$(git rev-parse --verify "$base_ref^{commit}" 2>/dev/null) \
+    || { echo "$self: bad ref: $base_ref" >&2; exit 2; }
+  head_ref=""
+  label="$base_ref (worktree)"
+else
+  default_branch=""
+  for b in main master; do
+    if git show-ref --verify --quiet "refs/heads/$b"; then default_branch="$b"; break; fi
+  done
+  [[ -n "$default_branch" ]] || { echo "$self: no main/master branch; use --base" >&2; exit 2; }
+  base=$(git merge-base "$default_branch" HEAD)
+  head_ref=""
+  label="$default_branch@${base:0:8} (worktree)"
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+raw="$tmp/raw.tsv"
+findings="$tmp/findings.tsv"
+blocks="$tmp/blocks.tsv"
+: > "$raw"
+
+cat <<'AWK_SCAN' > "$tmp/scan.awk"
+function decamel(s,   i, c, out) {
+  out = ""
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (c ~ /[A-Z]/ && i > 1) out = out " " tolower(c)
+    else out = out tolower(c)
+  }
+  return out
+}
+function bagof(s, bag,   i, k, parts, w) {
+  gsub(/[^A-Za-z]/, " ", s)
+  k = split(decamel(s), parts, / +/)
+  for (i = 1; i <= k; i++) {
+    w = parts[i]
+    if (length(w) < 2) continue
+    if (w in STOP) continue
+    bag[w] = 1
+  }
+}
+function norm(s) {
+  gsub(/"[^"]*"/, "\"\"", s)
+  gsub(/'[^']*'/, "''", s)
+  gsub(/[ \t]+/, " ", s)
+  sub(/^ /, "", s); sub(/ $/, "", s)
+  return tolower(s)
+}
+function emit(check, line, snippet) {
+  gsub(/\t/, " ", snippet)
+  printf "F\t%s\t%s\t%d\t%s\n", check, FNAME, line, substr(snippet, 1, 120)
+}
+function report(st, en,   j, k, txt, blocklen, has_added, low, hit, tot, w, snip) {
+  has_added = 0
+  for (j = st; j <= en; j++) if (j in ADD) has_added = 1
+  if (!has_added) return
+
+  txt = ""
+  for (j = st; j <= en; j++) txt = txt " " T[j]
+  low = tolower(txt)
+
+  if (low ~ /audit-ok/) return
+  # A decision with a ticket or PR behind it is already documented.
+  if (low ~ /https?:\/\/|notion\.so|#[0-9]+/) return
+
+  blocklen = en - st + 1
+  snip = T[st]
+  if (blocklen > 1) snip = snip " / " T[st + 1]
+
+  if (low ~ /previously|instead of|used to|originally|rather than|the old|we changed|in the past|before this|prior to|as opposed to|historically|this was |note that|the reason|why we /)
+    emit("reviewer-address", st, snip)
+
+  # Next line of real code under the block.
+  k = 0
+  for (j = en + 1; j <= N; j++) {
+    if (T[j] == "") continue
+    if (C[j]) break
+    k = j; break
+  }
+  if (k == 0) return
+
+  # Stacked prose over one statement. A line ending in an opener is
+  # introducing a body, not a lone statement.
+  if (blocklen >= 3 && T[k] !~ /[{([]$/) {
+    j = k + 1
+    while (j <= N && T[j] == "") j++
+    if (j > N || T[j] ~ /^[]})]/ || C[j])
+      emit("essay-one-liner", st, snip)
+  }
+
+  if (blocklen <= 2) {
+    delete CW; delete LW
+    bagof(txt, CW)
+    bagof(T[k], LW)
+    tot = 0; hit = 0
+    for (w in CW) { tot++; if (w in LW) hit++ }
+    if (tot >= 2 && hit / tot >= 0.6)
+      emit("restatement", st, snip)
+  }
+}
+BEGIN {
+  split("a an is of to in on at by as if or we it be do no so up us my me he it the this that and for with are was not from its their they you all any out via when what which where while into then than have has had can will should would could must does did each only same such own too very", sw, / /)
+  for (i in sw) STOP[sw[i]] = 1
+}
+NR == FNR { ADD[$1 + 0] = 1; next }
+{
+  N = FNR
+  t = $0
+  sub(/^[ \t]*/, "", t)
+  sub(/[ \t]*$/, "", t)
+  T[FNR] = t
+
+  isc = 0
+  if (STYLE == "c") {
+    if (inblk) { isc = 1; if (t ~ /\*\//) inblk = 0 }
+    else if (t ~ /^\/\//) isc = 1
+    else if (t ~ /^\/\*/) { isc = 1; if (t !~ /\*\//) inblk = 1 }
+  } else {
+    if (t ~ /^#/ && t !~ /^#!/) isc = 1
+  }
+  C[FNR] = isc
+}
+END {
+  i = 1
+  while (i <= N) {
+    if (!C[i]) { i++; continue }
+    st = i
+    while (i <= N && C[i]) i++
+    report(st, i - 1)
+  }
+
+  # Contiguous runs of added code, for the duplication pass.
+  i = 1
+  while (i <= N) {
+    if (C[i] || T[i] == "" || !(i in ADD)) { i++; continue }
+    st = i
+    joined = ""
+    cnt = 0
+    while (i <= N && !C[i] && T[i] != "" && (i in ADD)) {
+      joined = joined (cnt ? "|~|" : "") norm(T[i])
+      cnt++; i++
+    }
+    if (cnt >= 4) printf "B\t%s\t%d\t%d\t%s\n", FNAME, st, cnt, joined
+  }
+}
+AWK_SCAN
+
+cat <<'AWK_DUP' > "$tmp/dup.awk"
+# Blocks that all resemble each other are one problem, not one per pair.
+# Union-find collapses each cluster to a single finding.
+function find(x) {
+  while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x] }
+  return x
+}
+BEGIN { FS = "\t" }
+{ file[NR] = $2; start[NR] = $3; body[NR] = $5; parent[NR] = NR; n = NR }
+END {
+  for (a = 1; a <= n; a++) {
+    na = split(body[a], la, /\|~\|/)
+    for (b = a + 1; b <= n; b++) {
+      nb = split(body[b], lb, /\|~\|/)
+      delete seen
+      for (j = 1; j <= nb; j++) seen[lb[j]] = 1
+      hit = 0
+      for (j = 1; j <= na; j++) if (la[j] in seen) hit++
+      denom = (na > nb ? na : nb)
+      if (denom == 0) continue
+      if (hit / denom >= 0.7) {
+        pct = int(hit / denom * 100)
+        ra = find(a); rb = find(b)
+        if (ra != rb) parent[rb] = ra
+        root = find(a)
+        if (pct > worst[root]) worst[root] = pct
+      }
+    }
+  }
+
+  for (i = 1; i <= n; i++) {
+    r = find(i)
+    if (!(r in members)) { members[r] = ""; count[r] = 0 }
+    members[r] = members[r] (count[r] ? ", " : "") file[i] ":" start[i]
+    count[r]++
+    if (!(r in anchor)) anchor[r] = i
+  }
+
+  for (r in count) {
+    if (count[r] < 2) continue
+    i = anchor[r]
+    listed = members[r]
+    if (count[r] > 4) {
+      k = 0; listed = ""
+      for (j = 1; j <= n; j++) {
+        if (find(j) != r) continue
+        k++
+        if (k <= 4) listed = listed (k > 1 ? ", " : "") file[j] ":" start[j]
+      }
+      listed = listed " +" (count[r] - 4) " more"
+    }
+    printf "F\tnear-duplicate\t%s\t%d\t%d blocks share this shape (~%d%%): %s\n", \
+      file[i], start[i], count[r], worst[r], listed
+  }
+}
+AWK_DUP
+
+if [[ -n "$head_ref" ]]; then
+  git diff --name-only --diff-filter=ACMR "$base" "$head_ref" > "$tmp/files.txt"
+else
+  git diff --name-only --diff-filter=ACMR "$base" > "$tmp/files.txt"
+fi
+
+added_total=0
+scanned=0
+
+while IFS= read -r f; do
+  [[ -n "$f" ]] || continue
+  case "$f" in
+    *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs) style=c ;;
+    *.go|*.java|*.kt|*.swift|*.c|*.h|*.cc|*.cpp|*.rs|*.scala) style=c ;;
+    *.py|*.rb|*.sh|*.bash|*.zsh) style=hash ;;
+    *) continue ;;
+  esac
+
+  # Added line numbers in the new file, from zero-context hunk headers.
+  if [[ -n "$head_ref" ]]; then
+    git diff --unified=0 "$base" "$head_ref" -- "$f"
+  else
+    git diff --unified=0 "$base" -- "$f"
+  fi | awk '
+    /^@@/ {
+      match($0, /\+[0-9]+(,[0-9]+)?/)
+      spec = substr($0, RSTART + 1, RLENGTH - 1)
+      split(spec, p, ",")
+      count = (p[2] == "" ? 1 : p[2])
+      for (i = 0; i < count; i++) print p[1] + i
+    }
+  ' > "$tmp/added.txt"
+
+  [[ -s "$tmp/added.txt" ]] || continue
+
+  if [[ -n "$head_ref" ]]; then
+    git show "$head_ref:$f" > "$tmp/content.txt" 2>/dev/null || continue
+  else
+    [[ -f "$f" ]] || continue
+    cat "$f" > "$tmp/content.txt"
+  fi
+
+  scanned=$((scanned + 1))
+  added_total=$((added_total + $(wc -l < "$tmp/added.txt")))
+
+  awk -v FNAME="$f" -v STYLE="$style" -f "$tmp/scan.awk" \
+    "$tmp/added.txt" "$tmp/content.txt" >> "$raw"
+done < "$tmp/files.txt"
+
+awk -F'\t' '$1 == "F"' "$raw" > "$findings" || true
+awk -F'\t' '$1 == "B"' "$raw" > "$blocks" || true
+
+# Duplication is cross-file, so it runs once over every block collected above.
+if [[ -s "$blocks" ]]; then
+  awk -f "$tmp/dup.awk" "$blocks" >> "$findings"
+fi
+
+# ---- report ----
+
+if (( scanned == 0 )); then
+  echo "$self: no source files changed vs $label"
+  exit 0
+fi
+
+if [[ -n "$filter_check" ]]; then
+  awk -F'\t' -v c="$filter_check" '$2 == c' "$findings" > "$tmp/filtered"
+  mv "$tmp/filtered" "$findings"
+fi
+
+total=$(wc -l < "$findings" | tr -d ' ')
+
+printf '%s — %d file(s), %d added line(s), base %s\n\n' \
+  "$self" "$scanned" "$added_total" "$label"
+
+if (( total == 0 )); then
+  echo "Clean."
+  exit 0
+fi
+
+for name in $checks; do
+  if [[ -n "$filter_check" && "$name" != "$filter_check" ]]; then continue; fi
+  hits=$(awk -F'\t' -v c="$name" '$2 == c' "$findings")
+  [[ -n "$hits" ]] || continue
+  printf '%s\n  %s\n\n' "$name" "$(advise_check "$name")"
+  while IFS=$'\t' read -r _ _ file line snippet; do
+    printf '  %s:%s\n    %s\n' "$file" "$line" "$snippet"
+  done <<< "$hits"
+  printf '\n'
+done
+
+printf 'Summary: %d finding(s)' "$total"
+for name in $checks; do
+  c=$(awk -F'\t' -v c="$name" '$2 == c' "$findings" | wc -l | tr -d ' ')
+  if (( c > 0 )); then printf ' · %s %d' "$name" "$c"; fi
+done
+printf '\n'
+
+exit 1

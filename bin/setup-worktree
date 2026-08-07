@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Delegate to the project's worktree-bootstrap script.
+#
+# Each project defines its own worktree setup (env file copy, node_modules
+# clone, pnpm install, etc.) in scripts/setup-worktree.sh. This wrapper just
+# gives it a consistent, PATH-resolvable name so it autocompletes from any
+# repo and can be re-run manually when the WorktreeCreate hook misses
+# (sub-agent worktrees, manually-created worktrees, etc.).
+#
+# Usage: setup-worktree [args-forwarded-to-project-script]
+
+set -euo pipefail
+
+repo_root=$(git rev-parse --show-toplevel 2>/dev/null || true)
+
+if [[ -z "$repo_root" ]]; then
+  echo "setup-worktree: not inside a git repo" >&2
+  exit 2
+fi
+
+script="$repo_root/scripts/setup-worktree.sh"
+
+if [[ ! -x "$script" ]]; then
+  cat >&2 <<EOF
+setup-worktree: no project script found at $script
+
+Create one — typical shape:
+
+  #!/usr/bin/env bash
+  set -euo pipefail
+  # 1. Copy env files from main worktree
+  # 2. APFS-clone node_modules (cp -c)
+  # 3. pnpm install in background
+EOF
+  exit 1
+fi
+
+exec "$script" "$@"
