@@ -103,6 +103,7 @@ backup_and_link "$DOTFILES_DIR/hyper/.hyper.js" "$HOME/.hyper.js"
 mkdir -p "$HOME/.claude"
 backup_and_link "$DOTFILES_DIR/claude/settings.json"     "$HOME/.claude/settings.json"
 backup_and_link "$DOTFILES_DIR/claude/keybindings.json"  "$HOME/.claude/keybindings.json"
+backup_and_link "$DOTFILES_DIR/claude/agents"            "$HOME/.claude/agents"
 
 # ─── Step 8: VS Code settings ─────────────────────────────────────────────────
 VSCODE_USER="$HOME/Library/Application Support/Code/User"
