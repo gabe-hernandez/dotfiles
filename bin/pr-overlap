@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# List files that more than one open PR touches, across the whole repo.
+#
+# Usage:
+#   pr-overlap                 # every file touched by 2+ open PRs
+#   pr-overlap <file> [file…]  # which open PRs touch these files (planned work)
+#   pr-overlap --pr <n>        # files PR <n> shares with other open PRs
+#
+# Lockfiles are ignored. Run from inside the repo. Exit 1 when overlap is found.
+
+set -euo pipefail
+
+mode=all
+pr=""
+if [[ "${1:-}" == "--pr" ]]; then
+  mode=pr
+  pr="${2:?--pr needs a PR number}"
+elif [[ $# -gt 0 ]]; then
+  mode=files
+fi
+
+# One row per (file, PR): path<TAB>#n<TAB>draft?<TAB>branch
+rows=$(gh pr list --state open --limit 200 --json number,isDraft,headRefName,files \
+  --jq '.[] | . as $p | .files[]?.path
+        | select(test("(^|/)(pnpm-lock\\.yaml|yarn\\.lock|package-lock\\.json)$") | not)
+        | "\(.)\t#\($p.number)\t\(if $p.isDraft then "draft" else "open" end)\t\($p.headRefName)"')
+
+case "$mode" in
+  all)
+    out=$(printf '%s\n' "$rows" | awk -F'\t' 'NF {
+        prs[$1] = prs[$1] (prs[$1] ? ", " : "") $2 ($3 == "draft" ? " (draft)" : "")
+        n[$1]++
+      } END { for (f in n) if (n[f] > 1) print f "\t" prs[f] }' | sort)
+    ;;
+  files)
+    out=$(for f in "$@"; do
+      printf '%s\n' "$rows" | awk -F'\t' -v f="$f" '$1 == f { print $1 "\t" $2 " " $4 }'
+    done)
+    ;;
+  pr)
+    mine=$(printf '%s\n' "$rows" | awk -F'\t' -v p="#$pr" '$2 == p { print $1 }')
+    out=$(printf '%s\n' "$rows" | awk -F'\t' -v p="#$pr" 'NR == FNR { m[$0] = 1; next }
+        ($1 in m) && $2 != p { print $1 "\t" $2 " " $4 }' <(printf '%s\n' "$mine") -)
+    ;;
+esac
+
+if [[ -z "$out" ]]; then
+  echo "no overlap"
+  exit 0
+fi
+printf '%s\n' "$out" | column -t -s $'\t'
+exit 1
