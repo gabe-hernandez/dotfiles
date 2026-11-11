@@ -8,3 +8,6 @@ else
   export EDITOR="vi"
 fi
 export VISUAL="$EDITOR"
+
+# Dev servers (Vite, Storybook) read BROWSER; "none" stops them auto-opening a tab.
+export BROWSER=none
