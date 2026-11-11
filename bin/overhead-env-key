@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Thin wrapper over aws-secret-key, baked to overhead/prod/env in us-west-1.
+#
+# Usage:
+#   overhead-env-key [--export] <key> [key...]
+#
+#   overhead-env-key ALLOWED_ORIGINS
+#     → prints the bare value
+#
+#   eval "$(overhead-env-key --export DB_HOST DB_PORT)"
+#     → exports DB_HOST and DB_PORT into the current shell
+#
+# Why this is separate from aws-secret-key: the failure mode we're guarding
+# against is "Claude accidentally pulls the whole prod secret." Having a
+# named, secret-id-baked entry point means there is no path where a caller
+# can mis-type the secret id or omit it and accidentally pull a different
+# secret. The `overhead/prod/env` string lives in exactly one place: here.
+
+set -euo pipefail
+
+SECRET_ID="overhead/prod/env"
+REGION="us-west-1"
+
+# Pull leading flags off the user's args so the secret id lands in the right
+# positional slot for aws-secret-key (which expects flags, then <secret-id>,
+# then key list).
+flags=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --export|-e|--help|-h)
+      flags+=("$1"); shift ;;
+    --)
+      shift; break ;;
+    -*)
+      echo "overhead-env-key: unknown flag '$1'" >&2; exit 2 ;;
+    *)
+      break ;;
+  esac
+done
+
+if [[ $# -lt 1 ]]; then
+  echo "overhead-env-key: usage: overhead-env-key [--export] <key> [key...]" >&2
+  exit 2
+fi
+
+# Empty array expansion under `set -u` is unreliable on bash 3.2; guard it.
+if [[ ${#flags[@]} -gt 0 ]]; then
+  exec aws-secret-key --region "$REGION" "${flags[@]}" "$SECRET_ID" "$@"
+else
+  exec aws-secret-key --region "$REGION" "$SECRET_ID" "$@"
+fi
