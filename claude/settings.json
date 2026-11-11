@@ -10,15 +10,32 @@
       "mcp__claude_ai_Notion__notion-get-teams",
       "mcp__claude_ai_Notion__notion-get-users"
     ],
+    "ask": [
+      "mcp__claude_ai_Notion__notion-create-comment",
+      "mcp__62cafd59-d431-4aaa-8456-86dc498cba0e__notion-create-comment",
+      "mcp__notion__notion-create-comment"
+    ],
     "defaultMode": "auto"
   },
+  "model": "fable",
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/dotfiles/bin/claude-team-md-sync 2>/dev/null || true",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
     "PreCompact": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "osascript -e 'display notification \"Context window is full — compacting now\" with title \"Claude Code\" sound name \"Basso\"'",
+            "command": "$HOME/dotfiles/claude/hooks/precompact-notify.sh",
             "async": true
           }
         ]
@@ -60,5 +77,5 @@
   "skipWorkflowUsageWarning": true,
   "showMessageTimestamps": true,
   "skipAutoPermissionPrompt": true,
-  "model": "fable"
+  "outputStyle": "Concise"
 }

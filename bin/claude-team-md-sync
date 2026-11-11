@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# SessionStart hook. A session reads CLAUDE.md from its own worktree, which is
+# frozen at the commit its branch was cut from, so team rules merged to main
+# later never reach it. This prints what main changed in any CLAUDE.md since
+# this branch's merge-base, as additionalContext. Silent when nothing changed
+# or outside a git repo. Never blocks session start.
+
+set -u
+repo=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+cd "$repo" || exit 0
+git remote get-url origin >/dev/null 2>&1 || exit 0
+
+base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)
+base=${base:-origin/main}
+branch=${base#origin/}
+
+# Bounded fetch: a hung network must not hold up session start. On failure,
+# compare against whatever origin/<branch> already holds.
+GIT_TERMINAL_PROMPT=0 perl -e 'alarm 8; exec @ARGV' \
+  git fetch --quiet origin "$branch" >/dev/null 2>&1
+
+git rev-parse --verify --quiet "$base" >/dev/null || exit 0
+mb=$(git merge-base HEAD "$base" 2>/dev/null) || exit 0
+
+files=$(git diff --name-only "$mb" "$base" -- 'CLAUDE.md' '**/CLAUDE.md')
+[ -n "$files" ] || exit 0
+
+diff=$(git diff --no-color -U1 "$mb" "$base" -- $files)
+limit=9000
+if [ ${#diff} -gt $limit ]; then
+  diff="${diff:0:$limit}
+[truncated: read the rest with \`git show $base:<path>\`]"
+fi
+
+msg="Team CLAUDE.md changed on $base since this worktree's branch point. These rules from $base take precedence over the stale copies loaded from this worktree (files: $(echo $files)):
+
+$diff"
+
+jq -n --arg ctx "$msg" \
+  '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ctx}}'
