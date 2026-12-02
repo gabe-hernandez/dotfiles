@@ -39,8 +39,8 @@ git -C ~/dotfiles remote set-url origin git@github.com-personal:gabe-hernandez/d
 | `.extra` | Personal secrets — GitHub PATs (`GITHUB_TOKEN_WORK`, `GITHUB_TOKEN_PERSONAL`). Sourced by `.zshrc`. |
 | `shell/.path` | Machine-specific `PATH` extensions. Brew `shellenv` is in `.zprofile`; nvm is lazy-loaded in `.aliases`. |
 | `shell/.aliases.local` | Project / job-specific shortcuts (e.g. `alias fe="cd ~/Work/foo"`) and env vars (`CLAUDE_WORK_PATH`, `CLAUDE_SIBLING_PAIRS`). Sourced after `.aliases`. |
-| `git/.gitconfig-work` | Work git identity (`user.name` / `user.email`) + SSH `insteadOf` rewrite. Auto-loaded for any repo under `~/Work/` via `includeIf`. |
-| `git/.gitconfig-personal` | Personal git identity. Auto-loaded for any repo under `~/personal/` via `includeIf`. |
+| `git/.gitconfig-work` | Work git identity (`user.name` / `user.email`) + `core.sshCommand` picking the work SSH key. Auto-loaded for any repo under `~/Work/` via `includeIf`. |
+| `git/.gitconfig-personal` | Personal git identity + `core.sshCommand` picking the personal SSH key. Auto-loaded for any repo under `~/` via `includeIf`; the `~/Work/` include overrides it. |
 | `claude/identity.yaml` | Personal identity used by `claude-*` scripts (Notion user ID, GitHub handle). |
 
 Every one of these has a tracked `.example` template. Nothing in the public
@@ -48,18 +48,21 @@ repo contains real credentials or employer-identifying info.
 
 ## SSH accounts
 
-Two SSH keys, two host aliases:
+Two SSH keys, chosen by folder rather than by host alias:
 
-| Host alias | Key | Used for |
+| Folder | Key | How |
 |---|---|---|
-| `github.com-work` | `~/.ssh/id_ed25519` | Any repo cloned from `git@github.com-work:...` |
-| `github.com-personal` | `~/.ssh/personal` | Any repo cloned from `git@github.com-personal:...` |
+| `~/Work/` | `~/.ssh/id_ed25519` | `core.sshCommand` in `.gitconfig-work` |
+| rest of `~/` | `~/.ssh/personal` | `core.sshCommand` in `.gitconfig-personal` |
 
-The `.gitconfig-work` / `.gitconfig-personal` files each contain a
-`url.insteadOf` rewrite, so once you're inside a repo under `~/Work/` or
-`~/personal/`, plain `git@github.com:foo/bar.git` URLs automatically resolve
-to the correct host alias. You don't have to remember to clone with the
-alias — it kicks in on every fetch/push.
+Remotes stay plain `git@github.com:owner/repo.git`, so tools that match a
+checkout to its GitHub repo by remote URL (the Claude desktop app, for one)
+recognise them. Don't use `url.insteadOf` rewrites for this: two rewrites of
+the same prefix tie, and git applies the first one defined, which is the
+personal one even inside `~/Work/`.
+
+The `github.com-work` / `github.com-personal` host aliases in
+`ssh/config.shared` still work for `ssh -T` checks and older clones.
 
 Set up keys (one-time per machine):
 

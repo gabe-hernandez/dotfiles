@@ -5,6 +5,7 @@
     name = Your Name
     email = you@company.com
 
-# Force SSH to use the work host alias (matches ~/dotfiles/ssh/config.shared)
-[url "git@github.com-work:"]
-    insteadOf = git@github.com:
+# Pick the work SSH key by folder, so remotes stay plain git@github.com: URLs
+# (GitHub tooling can match them). The ~/Work include comes later and wins.
+[core]
+    sshCommand = ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes

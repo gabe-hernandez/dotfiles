@@ -1,6 +1,8 @@
+# No IdentityFile here: git's core.sshCommand picks the key per folder
+# (git/.gitconfig-work, git/.gitconfig-personal). A config IdentityFile would
+# be offered first and log the personal folders in as the work account.
 Host github.com
   AddKeysToAgent yes
-  IdentityFile ~/.ssh/id_ed25519
 
 # Work account — used for any repo cloned under ~/Work/
 Host github.com-work
